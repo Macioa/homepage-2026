@@ -24,6 +24,12 @@ Keys: ${keys.join(', ')}`
 
 export const FINAL_REPLY = 'Write the final reply to the visitor from the data above. Plain text, no tool calls.'
 
+// off_topic_question's reply, shown as is; never sent to the LLM.
+export const OFF_TOPIC_REPLY = "That's not what i'm here for"
+
+// A failed Supabase connection's reply, shown as is; never sent to the LLM.
+export const DATA_ACCESS_REPLY = 'Could not access data'
+
 // Shown to the visitor when the model can't produce a usable final reply.
 export const NO_USABLE_REPLY = "Couldn't get an answer. Try again."
 
@@ -77,18 +83,8 @@ FAQ: list faqCollection { slug question } first, then read the answer by exact s
   testSearchJobs: 'search Ryan jobs by keyword'
 }
 
+// Arg descriptions of the functional tools. Data tool args are described in their types' field docs (tools/*.tools.ts).
 export const TOOL_ARG = {
   keys: 'saved state keys to load',
-  query: 'keywords, e.g. react',
-  skill: 'skill name, e.g. React',
-  skills: 'skill names, e.g. ["React","Go"]',
-  skillSearch: 'skill name or partial name, e.g. react or postgre',
-  slugs: 'pitch slugs',
-  faqSlug: 'FAQ slug',
-  faqSlugs: 'FAQ slugs',
-  message: "the visitor's message to Ryan",
-  from: "the visitor's name or email, if given",
-  mode: 'precise: actual days used; start_to_end: first to last use',
-  reply: 'the final reply to the visitor',
-  graphqlQuery: 'GraphQL query text, e.g. { skillsCollection(first:5) { edges { node { name } } } }'
+  reply: 'the final reply to the visitor'
 }

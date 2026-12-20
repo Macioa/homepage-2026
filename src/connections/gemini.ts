@@ -26,12 +26,12 @@ export class UsageLimitError extends Error {
   name = 'UsageLimitError'
 }
 
-// The Gemini call or the chat function ran out of time. The harness retries it (harness/run.ts).
+// The Gemini call or the chat function ran out of time. The harness retries it (harness/connections.ts classifies it).
 export class ModelTimeoutError extends Error {
   name = 'ModelTimeoutError'
 }
 
-// Gemini is overloaded. The harness waits, then retries it (harness/run.ts).
+// Gemini is overloaded. The harness waits, then retries it (harness/connections.ts classifies it).
 export class ModelUnavailableError extends Error {
   name = 'ModelUnavailableError'
 }

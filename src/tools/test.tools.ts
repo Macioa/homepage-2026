@@ -1,8 +1,7 @@
 // TEST TOOLS: hardcoded responses, not real data.
 
-import { z } from 'zod'
-import { TOOL, TOOL_ARG } from '../prompts'
-import type { DataTool } from './tool'
+import { TOOL } from '../prompts'
+import { defineTool } from './tool'
 
 const TEST_SKILLS = { skills: ['TypeScript', 'React', 'Redux', 'Node.js', 'Postgres'] }
 
@@ -20,29 +19,25 @@ const TEST_JOBS = {
   ]
 }
 
-const searchArgs = z.object({ query: z.string().describe(TOOL_ARG.query) })
+export interface TestNoArgs {}
 
-export const testGetSkills: DataTool = {
-  kind: 'data',
+export interface TestSearchArgs {
+  /** keywords, e.g. react */
+  query: string
+}
+
+export const testGetSkills = defineTool('TestNoArgs', {
   name: 'test_get_skills',
   description: TOOL.testGetSkills,
-  args: z.object({}),
-  run: async () => TEST_SKILLS
-}
+  run: async () => TEST_SKILLS})
 
-export const testGetProjects: DataTool = {
-  kind: 'data',
+export const testGetProjects = defineTool('TestNoArgs', {
   name: 'test_get_projects',
   description: TOOL.testGetProjects,
-  args: z.object({}),
-  run: async () => TEST_PROJECTS
-}
+  run: async () => TEST_PROJECTS})
 
 // The query is ignored.
-export const testSearchJobs: DataTool<typeof searchArgs> = {
-  kind: 'data',
+export const testSearchJobs = defineTool('TestSearchArgs', {
   name: 'test_search_jobs',
   description: TOOL.testSearchJobs,
-  args: searchArgs,
-  run: async () => TEST_JOBS
-}
+  run: async () => TEST_JOBS})

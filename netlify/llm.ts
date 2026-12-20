@@ -1,21 +1,13 @@
-// LLM provider adapters for the chat function. Each one says which key it needs, how to build its LangChain model
-// and how to read the HTTP status off its errors; everything else in chat.mts is provider-agnostic.
+// LLM provider adapters for the chat function: imm_harness_ts LangChain adapters. Each says which key it needs, how
+// to build its model and how to read the HTTP status off its errors.
 
-import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai'
 import { ChatOpenRouter } from '@langchain/openrouter'
+import { langchainAdapter, requireEnv } from 'imm_harness_ts/langchain'
+import type { ServerAdapter } from 'imm_harness_ts/server'
+import { SUPABASE_ENV } from './supabase.ts'
 
 export type ProviderName = 'gemini' | 'openrouter'
-
-export type LlmAdapter = {
-  name: ProviderName
-  model: string
-  envKey: string
-  // Whether its calls count in the shared rate window.
-  rateLimited: boolean
-  create: (apiKey: string) => BaseChatModel
-  status: (error: unknown) => number | undefined
-}
 
 // No retries: LangChain would wait out a 429, so the usage limit would stall the run instead of reaching the browser.
 const MAX_RETRIES = 0
@@ -26,29 +18,27 @@ const GEMINI_MODEL = 'gemini-3.1-flash-lite'
 const OPENROUTER_MODELS = ['baidu/ernie-5.5-flash-preview:free']
 const [OPENROUTER_MODEL] = OPENROUTER_MODELS
 
-const ADAPTERS: Record<ProviderName, LlmAdapter> = {
-  gemini: {
+// Built per call: the constructors throw without a key, which would crash the function at load.
+const key = (name: string) => process.env[name] ?? ''
+
+export const ADAPTERS: Record<ProviderName, ServerAdapter> = {
+  // rateLimited: its calls count in the shared rate window.
+  gemini: langchainAdapter({
     name: 'gemini',
     model: GEMINI_MODEL,
-    envKey: 'GEMINI_API_KEY',
     rateLimited: true,
-    create: apiKey => new ChatGoogleGenerativeAI({ model: GEMINI_MODEL, apiKey, maxRetries: MAX_RETRIES }),
+    unavailable: requireEnv('GEMINI_API_KEY', ...SUPABASE_ENV),
+    create: () => new ChatGoogleGenerativeAI({ model: GEMINI_MODEL, apiKey: key('GEMINI_API_KEY'), maxRetries: MAX_RETRIES }),
     status: error => (error as { status?: number }).status
-  },
-  openrouter: {
+  }),
+  openrouter: langchainAdapter({
     name: 'openrouter',
-    model: OPENROUTER_MODEL,
-    envKey: 'OPENROUTER_API_KEY',
-    rateLimited: false,
-    create: apiKey => new ChatOpenRouter({ model: OPENROUTER_MODEL, models: OPENROUTER_MODELS, apiKey, maxRetries: MAX_RETRIES, siteUrl: process.env.URL }),
+    model: OPENROUTER_MODEL!,
+    unavailable: requireEnv('OPENROUTER_API_KEY', ...SUPABASE_ENV),
+    create: () =>
+      new ChatOpenRouter({ model: OPENROUTER_MODEL!, models: OPENROUTER_MODELS, apiKey: key('OPENROUTER_API_KEY'), maxRetries: MAX_RETRIES, siteUrl: process.env.URL }),
     status: error => (error as { statusCode?: number }).statusCode
-  }
+  })
 }
 
 export const DEFAULT_PROVIDER: ProviderName = 'gemini'
-
-// Throws on a provider this function doesn't know; the request comes from the browser.
-export function llmAdapter(provider: string = DEFAULT_PROVIDER) {
-  if (!Object.hasOwn(ADAPTERS, provider)) throw new Error(`unknown provider: ${provider}`)
-  return ADAPTERS[provider as ProviderName]
-}

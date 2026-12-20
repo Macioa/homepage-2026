@@ -1,86 +1,79 @@
 // @vitest-environment jsdom
-// callLoggedModel: a timed-out model call is retried up to 2 times, each retry rereading the rate window first;
-// no retry once the window is locked, and none for other errors. An overloaded Gemini (503) is retried the
-// same way after a 30 second wait. After 3 failed Gemini requests the run moves to OpenRouter. The cooldown
-// notice is on during a wait and off once a request succeeds. Once the window is full a call waits until 2 slots are free. createRun
-// adds no timeout to the run's signal.
+// The model call pipeline as this site sets it up (harness/index.ts over imm_harness_ts): a timed-out Gemini call is
+// retried up to 2 times, each attempt rereading the rate window first; no retry once the window is locked, and none
+// for other errors. An overloaded Gemini (503) is retried the same way after a 30 second wait. After 3 failed Gemini
+// requests the run moves to OpenRouter. The cooldown notice is on during a wait and off once a request succeeds.
+// Once the window is full a call waits until 2 slots are free (the window is reread after each wait).
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { callModel, ModelTimeoutError, ModelUnavailableError } from '../connections/gemini'
+import { callModel, ModelTimeoutError, ModelUnavailableError, UsageLimitError } from '../connections/gemini'
 import { DataAccessError } from '../connections/supabase'
-import { recordModelCall, type ModelCallRecord } from '../state/modelCalls'
-import { USAGE_LIMIT, type UsedCall } from '../state/usage'
-import { callLoggedModel, createRun, type HarnessStore } from './run'
+import { USAGE_LIMIT, fetchGeminiUsage, lockSend } from '../state/usage'
+import { createSiteHarness, type RunEvents } from '.'
+import { call, fillWindow, finish, testStore, turn, type Live } from './test-helpers'
 
 vi.mock('../connections/gemini', async importOriginal => ({ ...(await importOriginal<object>()), callModel: vi.fn() }))
+vi.mock('../state/usage', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  fetchGeminiUsage: vi.fn(() => () => ({ unwrap: async () => {} }))
+}))
+vi.mock('../judy', () => ({ sendToJudy: vi.fn() }))
+vi.mock('../telemetry', () => ({ reportUndelivered: vi.fn() }))
 
-const reply = { message: { type: 'ai', data: {} }, text: 'ok', toolCalls: [], model: 'm' }
-const request = { messages: [] }
-let lockedUntil = 0
-let used: UsedCall[] = []
-const dispatch = vi.fn((_action: unknown) => ({ unwrap: async () => {} }))
-// Rate window reads are thunks; model call records are plain actions.
-const reads = () => dispatch.mock.calls.filter(([action]) => typeof action === 'function').length
-const records = () => dispatch.mock.calls.map(([action]) => action).filter((action): action is { type: string; payload: ModelCallRecord } => (action as { type?: string }).type === recordModelCall.type).map(({ payload }) => payload)
-let token: string | null = 'token'
-let useBackupLlm = false
-const listeners = new Set<() => void>()
-const subscribe = (listener: () => void) => {
-  listeners.add(listener)
-  return () => void listeners.delete(listener)
-}
-const enableBackup = () => {
-  useBackupLlm = true
-  listeners.forEach(listener => listener())
-}
-const store = { dispatch, subscribe, getState: () => ({ auth: { token }, ui: { useBackupLlm }, usage: { used, lockedUntil } }) } as unknown as HarnessStore
-const run = (signal = new AbortController().signal) => ({ store, signal })
 const model = vi.mocked(callModel)
+const reads = () => vi.mocked(fetchGeminiUsage).mock.calls.length
+const providers = () => model.mock.calls.map(([sent]) => sent.provider)
+const done = finish('done')
 
-// `count` calls in the window, the first expiring in 1s, the next in 2s, and so on.
-const fillWindow = (count: number) =>
-  Array.from({ length: count }, (_, i) => ({ id: i, sentAt: Date.now(), expiresAt: Date.now() + (i + 1) * 1000 }))
+let live: Live
+let t: ReturnType<typeof testStore>
 
 beforeEach(() => {
-  token = 'token'
-  useBackupLlm = false
-  listeners.clear()
-  lockedUntil = 0
-  used = []
-  dispatch.mockClear()
+  live = { token: 'token', useBackupLlm: false, used: [], lockedUntil: 0 }
+  t = testStore(live)
   model.mockReset()
+  vi.mocked(fetchGeminiUsage).mockClear()
 })
 
 afterEach(() => {
   vi.useRealTimers()
 })
 
+const run = (signal = new AbortController().signal, events?: RunEvents) =>
+  createSiteHarness(t.store).run('q', { signal, events: events && { onCooldown: events.onCooldown, onFallback: () => events.onFallback() } })
+
+const enableBackup = () => {
+  live.useBackupLlm = true
+  t.notify()
+}
+
 test('retries a timeout and rereads the window for every attempt', async () => {
-  model.mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockResolvedValueOnce(reply)
-  await expect(callLoggedModel(request, run())).resolves.toBe(reply)
+  model.mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockResolvedValueOnce(done)
+  await expect(run()).resolves.toBe('done')
   expect(model).toHaveBeenCalledTimes(3)
   expect(reads()).toBe(3)
 })
 
-const providers = () => model.mock.calls.map(([sent]) => sent.provider)
-
 test('three failed Gemini requests fall back to OpenRouter', async () => {
-  model.mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockResolvedValueOnce(reply)
-  await expect(callLoggedModel(request, run())).resolves.toBe(reply)
+  model.mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockResolvedValueOnce(done)
+  await expect(run()).resolves.toBe('done')
   expect(providers()).toEqual([undefined, undefined, undefined, 'openrouter'])
 })
 
 test('the rest of the run stays on OpenRouter', async () => {
-  model.mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockResolvedValue(reply)
-  const sameRun = run()
-  await callLoggedModel(request, sameRun)
-  await callLoggedModel(request, sameRun)
+  model
+    .mockRejectedValueOnce(new ModelTimeoutError('t'))
+    .mockRejectedValueOnce(new ModelTimeoutError('t'))
+    .mockRejectedValueOnce(new ModelTimeoutError('t'))
+    .mockResolvedValueOnce(turn(call('no_appropriate_tool')))
+    .mockResolvedValueOnce(done)
+  await run()
   expect(providers()).toEqual([undefined, undefined, undefined, 'openrouter', 'openrouter'])
 })
 
 test('gives up when the fallback fails too', async () => {
   model.mockRejectedValue(new ModelTimeoutError('t'))
-  await expect(callLoggedModel(request, run())).rejects.toBeInstanceOf(ModelTimeoutError)
+  await expect(run()).rejects.toBeInstanceOf(ModelTimeoutError)
   expect(providers()).toEqual([undefined, undefined, undefined, 'openrouter'])
 })
 
@@ -88,8 +81,8 @@ test('the cooldown notice is on during a 503 wait and off after success', async 
   vi.useFakeTimers()
   const onCooldown = vi.fn()
   const onFallback = vi.fn()
-  model.mockRejectedValueOnce(new ModelUnavailableError('503')).mockResolvedValueOnce(reply)
-  const result = callLoggedModel(request, { ...run(), events: { onCooldown, onFallback } })
+  model.mockRejectedValueOnce(new ModelUnavailableError('503')).mockResolvedValueOnce(done)
+  const result = run(undefined, { onCooldown, onFallback })
   await vi.advanceTimersByTimeAsync(1)
   expect(onCooldown.mock.calls).toEqual([[true]])
   await vi.advanceTimersByTimeAsync(30_000)
@@ -99,90 +92,92 @@ test('the cooldown notice is on during a 503 wait and off after success', async 
 })
 
 test('useBackupLlm sends every call to OpenRouter, outside the rate window', async () => {
-  useBackupLlm = true
-  used = fillWindow(USAGE_LIMIT)
-  model.mockResolvedValue(reply)
-  await callLoggedModel(request, run())
+  live.useBackupLlm = true
+  live.used = fillWindow(USAGE_LIMIT)
+  model.mockResolvedValue(done)
+  await run()
   expect(providers()).toEqual(['openrouter'])
   expect(reads()).toBe(0)
 })
 
 test('choosing the backup ends a 503 wait at once', async () => {
   vi.useFakeTimers()
-  model.mockRejectedValueOnce(new ModelUnavailableError('503')).mockResolvedValueOnce(reply)
-  const result = callLoggedModel(request, run())
+  model.mockRejectedValueOnce(new ModelUnavailableError('503')).mockResolvedValueOnce(done)
+  const result = run()
   await vi.advanceTimersByTimeAsync(1000)
   enableBackup()
-  await expect(result).resolves.toBe(reply)
+  await expect(result).resolves.toBe('done')
   expect(providers()).toEqual([undefined, 'openrouter'])
-  expect(listeners.size).toBe(0)
 })
 
 test('choosing the backup ends a full-window wait at once', async () => {
   vi.useFakeTimers()
-  used = fillWindow(USAGE_LIMIT)
-  model.mockResolvedValue(reply)
-  const result = callLoggedModel(request, run())
+  live.used = fillWindow(USAGE_LIMIT)
+  model.mockResolvedValue(done)
+  const result = run()
   await vi.advanceTimersByTimeAsync(100)
   enableBackup()
-  await expect(result).resolves.toBe(reply)
+  await expect(result).resolves.toBe('done')
   expect(providers()).toEqual(['openrouter'])
 })
 
 test('the fallback tells the UI once, and skips the rate window', async () => {
   const onCooldown = vi.fn()
   const onFallback = vi.fn()
-  // A full window would make a rate-limited call wait.
-  model.mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockRejectedValueOnce(new ModelTimeoutError('t')).mockImplementation(async () => {
-    used = fillWindow(USAGE_LIMIT)
-    return reply
-  })
-  const sameRun = { ...run(), events: { onCooldown, onFallback } }
-  await callLoggedModel(request, sameRun)
-  await callLoggedModel(request, sameRun)
+  model
+    .mockRejectedValueOnce(new ModelTimeoutError('t'))
+    .mockRejectedValueOnce(new ModelTimeoutError('t'))
+    .mockRejectedValueOnce(new ModelTimeoutError('t'))
+    .mockImplementationOnce(async () => {
+      // A full window would make a rate-limited call wait.
+      live.used = fillWindow(USAGE_LIMIT)
+      return turn(call('no_appropriate_tool'))
+    })
+    .mockResolvedValueOnce(done)
+  await run(undefined, { onCooldown, onFallback })
   expect(onFallback).toHaveBeenCalledTimes(1)
   expect(providers()).toEqual([undefined, undefined, undefined, 'openrouter', 'openrouter'])
   expect(reads()).toBe(3)
 })
 
 test('no retry once the rate window is locked', async () => {
-  lockedUntil = Date.now() + 60_000
+  live.lockedUntil = Date.now() + 60_000
   model.mockRejectedValue(new ModelTimeoutError('t'))
-  await expect(callLoggedModel(request, run())).rejects.toBeInstanceOf(ModelTimeoutError)
+  await expect(run()).rejects.toBeInstanceOf(ModelTimeoutError)
   expect(model).toHaveBeenCalledTimes(1)
 })
 
 test('no retry for other errors', async () => {
   model.mockRejectedValue(new Error('bad'))
-  await expect(callLoggedModel(request, run())).rejects.toThrow('bad')
+  await expect(run()).rejects.toThrow('bad')
   expect(model).toHaveBeenCalledTimes(1)
 })
 
 test('an overloaded Gemini is retried after 30 seconds, each attempt rereading the window', async () => {
   vi.useFakeTimers()
-  model.mockRejectedValueOnce(new ModelUnavailableError('503')).mockResolvedValueOnce(reply)
-  const result = callLoggedModel(request, run())
+  model.mockRejectedValueOnce(new ModelUnavailableError('503')).mockResolvedValueOnce(done)
+  const result = run()
   await vi.advanceTimersByTimeAsync(29_999)
   expect(model).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(1)
-  await expect(result).resolves.toBe(reply)
+  await expect(result).resolves.toBe('done')
   expect(model).toHaveBeenCalledTimes(2)
   expect(reads()).toBe(2)
 })
 
 test('an overloaded Gemini falls back after 2 waits, with no wait before OpenRouter', async () => {
   vi.useFakeTimers()
-  model.mockRejectedValueOnce(new ModelUnavailableError('503')).mockRejectedValueOnce(new ModelUnavailableError('503')).mockRejectedValueOnce(new ModelUnavailableError('503')).mockResolvedValueOnce(reply)
-  const result = callLoggedModel(request, run())
+  model.mockRejectedValueOnce(new ModelUnavailableError('503')).mockRejectedValueOnce(new ModelUnavailableError('503')).mockRejectedValueOnce(new ModelUnavailableError('503')).mockResolvedValueOnce(done)
+  const result = run()
   await vi.advanceTimersByTimeAsync(2 * 30_000)
-  await expect(result).resolves.toBe(reply)
+  await expect(result).resolves.toBe('done')
   expect(providers()).toEqual([undefined, undefined, undefined, 'openrouter'])
 })
 
 test('no 503 retry once the rate window is locked', async () => {
-  lockedUntil = Date.now() + 60_000
+  live.lockedUntil = Date.now() + 60_000
   model.mockRejectedValue(new ModelUnavailableError('503'))
-  await expect(callLoggedModel(request, run())).rejects.toBeInstanceOf(ModelUnavailableError)
+  await expect(run()).rejects.toBeInstanceOf(ModelUnavailableError)
   expect(model).toHaveBeenCalledTimes(1)
 })
 
@@ -190,7 +185,7 @@ test('Stop during the 503 wait aborts without another call', async () => {
   vi.useFakeTimers()
   model.mockRejectedValue(new ModelUnavailableError('503'))
   const stop = new AbortController()
-  const result = callLoggedModel(request, run(stop.signal))
+  const result = run(stop.signal)
   const settled = expect(result).rejects.toThrow('stopped')
   await vi.advanceTimersByTimeAsync(10_000)
   stop.abort(new Error('stopped'))
@@ -199,77 +194,79 @@ test('Stop during the 503 wait aborts without another call', async () => {
 })
 
 test('a window one short of full does not wait', async () => {
-  used = fillWindow(USAGE_LIMIT - 1)
-  model.mockResolvedValue(reply)
-  await expect(callLoggedModel(request, run())).resolves.toBe(reply)
+  live.used = fillWindow(USAGE_LIMIT - 1)
+  model.mockResolvedValue(done)
+  await expect(run()).resolves.toBe('done')
 })
 
 test('a full window waits until 2 slots are free, then calls', async () => {
   vi.useFakeTimers()
-  used = fillWindow(USAGE_LIMIT)
-  model.mockResolvedValue(reply)
-  const result = callLoggedModel(request, run())
+  live.used = fillWindow(USAGE_LIMIT)
+  model.mockResolvedValue(done)
+  const result = run()
   await vi.advanceTimersByTimeAsync(1000)
   // One slot free is not enough.
   expect(model).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1000)
-  await expect(result).resolves.toBe(reply)
-  expect(reads()).toBe(1)
+  await expect(result).resolves.toBe('done')
+  // Read before the call and again after the wait.
+  expect(reads()).toBe(2)
 })
 
 test('an over-full window waits until 2 slots are free below the limit', async () => {
   vi.useFakeTimers()
   // 11 calls (another visitor's landed before the lock): 3 must expire, the third at 3s.
-  used = fillWindow(USAGE_LIMIT + 1)
-  model.mockResolvedValue(reply)
-  const result = callLoggedModel(request, run())
+  live.used = fillWindow(USAGE_LIMIT + 1)
+  model.mockResolvedValue(done)
+  const result = run()
   await vi.advanceTimersByTimeAsync(2999)
   expect(model).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1)
-  await expect(result).resolves.toBe(reply)
+  await expect(result).resolves.toBe('done')
 })
 
 test('waits again when other calls fill the window during the wait', async () => {
   vi.useFakeTimers()
-  used = fillWindow(USAGE_LIMIT)
-  model.mockResolvedValue(reply)
-  const result = callLoggedModel(request, run())
+  live.used = fillWindow(USAGE_LIMIT)
+  model.mockResolvedValue(done)
+  const result = run()
   await vi.advanceTimersByTimeAsync(1000)
   // Another visitor's calls arrive (expiring 3s to 12s): the window is still full when the first wait ends at 2s.
-  used = fillWindow(USAGE_LIMIT).map(call => ({ ...call, expiresAt: call.expiresAt + 1000 }))
+  live.used = fillWindow(USAGE_LIMIT).map(used => ({ ...used, expiresAt: used.expiresAt + 1000 }))
   await vi.advanceTimersByTimeAsync(1000)
   expect(model).not.toHaveBeenCalled()
   // The second wait ends when the new window's second call expires, at 4s.
   await vi.advanceTimersByTimeAsync(1999)
   expect(model).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1)
-  await expect(result).resolves.toBe(reply)
+  await expect(result).resolves.toBe('done')
 })
 
 test('Stop during the wait aborts without calling', async () => {
   vi.useFakeTimers()
-  used = fillWindow(USAGE_LIMIT)
+  live.used = fillWindow(USAGE_LIMIT)
   const stop = new AbortController()
-  const result = callLoggedModel(request, run(stop.signal))
+  const result = run(stop.signal)
+  const settled = expect(result).rejects.toThrow('stopped')
   await vi.advanceTimersByTimeAsync(500)
   stop.abort(new Error('stopped'))
-  await expect(result).rejects.toThrow('stopped')
+  await settled
   expect(model).not.toHaveBeenCalled()
 })
 
 test('every call is logged with its provider, model, tool choice and reply or error', async () => {
-  const finish = { id: '1', name: 'finish_and_reply', args: { reply: 'done' } }
+  const finishCall = { id: '1', name: 'finish_and_reply', args: { reply: 'done' } }
   model
     .mockRejectedValueOnce(new ModelTimeoutError('t1'))
     .mockRejectedValueOnce(new ModelTimeoutError('t2'))
     .mockRejectedValueOnce(new ModelTimeoutError('t3'))
-    .mockResolvedValueOnce({ ...reply, text: '', toolCalls: [finish], model: 'free/model-x' })
-  await callLoggedModel({ messages: [], toolChoice: 'any' }, run())
-  expect(records().map(({ provider, model, toolChoice, error, toolCalls }) => ({ provider, model, toolChoice, error, toolCalls }))).toEqual([
-    { provider: 'gemini', model: null, toolChoice: 'any', error: 't1', toolCalls: [] },
-    { provider: 'gemini', model: null, toolChoice: 'any', error: 't2', toolCalls: [] },
-    { provider: 'gemini', model: null, toolChoice: 'any', error: 't3', toolCalls: [] },
-    { provider: 'openrouter', model: 'free/model-x', toolChoice: 'any', error: null, toolCalls: [finish] }
+    .mockResolvedValueOnce({ ...turn(finishCall), model: 'free/model-x' })
+  await run()
+  expect(t.state().modelCalls.map(({ connection, model, toolChoice, error, toolCalls }) => ({ connection, model, toolChoice, error, toolCalls }))).toEqual([
+    { connection: 'gemini', model: null, toolChoice: 'any', error: 't1', toolCalls: [] },
+    { connection: 'gemini', model: null, toolChoice: 'any', error: 't2', toolCalls: [] },
+    { connection: 'gemini', model: null, toolChoice: 'any', error: 't3', toolCalls: [] },
+    { connection: 'openrouter', model: 'free/model-x', toolChoice: 'any', error: null, toolCalls: [finishCall] }
   ])
 })
 
@@ -279,24 +276,64 @@ test('a stopped call is not logged', async () => {
     stop.abort(new Error('stopped'))
     throw new Error('stopped')
   })
-  await expect(callLoggedModel(request, run(stop.signal))).rejects.toThrow('stopped')
-  expect(records()).toEqual([])
+  await expect(run(stop.signal)).rejects.toThrow('stopped')
+  expect(t.state().modelCalls).toEqual([])
 })
 
 test('sends the chat JWT with the call', async () => {
-  model.mockResolvedValue(reply)
-  await callLoggedModel(request, run())
-  expect(model).toHaveBeenCalledWith(request, 'token', expect.any(AbortSignal), expect.any(Function))
+  model.mockResolvedValue(done)
+  await run()
+  expect(model).toHaveBeenCalledWith(expect.objectContaining({ toolChoice: 'any' }), 'token', expect.any(AbortSignal), expect.any(Function))
 })
 
-test('no chat JWT: no read and no call', async () => {
-  token = null
-  await expect(callLoggedModel(request, run())).rejects.toBeInstanceOf(DataAccessError)
+test('no chat JWT: no read, no call, and the data-access reply', async () => {
+  live.token = null
+  await expect(run()).resolves.toBe('Could not access data')
   expect(reads()).toBe(0)
   expect(model).not.toHaveBeenCalled()
 })
 
-test('createRun keeps the given signal: no harness timeout', () => {
-  const signal = new AbortController().signal
-  expect(createRun(store, signal).signal).toBe(signal)
+test("Gemini's usage limit locks Send and fails the run", async () => {
+  model.mockRejectedValue(new UsageLimitError('limit'))
+  await expect(run()).rejects.toBeInstanceOf(UsageLimitError)
+  expect(t.actions.some(({ type }) => type === lockSend.type)).toBe(true)
+  expect(model).toHaveBeenCalledTimes(1)
+})
+
+test('a failed Supabase connection in a tool ends the run with the data-access reply', async () => {
+  model.mockResolvedValueOnce(turn(call('get_all_skills')))
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    throw new TypeError('fetch failed')
+  }))
+  try {
+    await expect(run()).resolves.toBe('Could not access data')
+    expect(model).toHaveBeenCalledTimes(1)
+    expect(Object.values(t.state().run.toolCalls)).toEqual([{ ok: false, result: expect.any(String) }])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a run that fails for data access is reported undelivered as data_access', async () => {
+  const { reportUndelivered } = await import('../telemetry')
+  live.token = null
+  await run()
+  expect(vi.mocked(reportUndelivered)).toHaveBeenCalledWith('q', 'data_access', expect.any(DataAccessError))
+})
+
+test('a delivered run goes to Judy with the memory before it and the tool results', async () => {
+  const { sendToJudy } = await import('../judy')
+  model.mockResolvedValueOnce(finish('first')).mockResolvedValueOnce(turn(call('nope'))).mockResolvedValueOnce(finish('second'))
+  const harness = createSiteHarness(t.store)
+  await harness.run('one')
+  await harness.run('two')
+  expect(vi.mocked(sendToJudy)).toHaveBeenLastCalledWith({
+    prompt: 'two',
+    history: [
+      { label: 'prompt', text: 'one' },
+      { label: 'response', text: 'first' }
+    ],
+    toolResults: { 'nope({})': { ok: false, result: 'No tool named nope.' } },
+    answer: 'second'
+  })
 })

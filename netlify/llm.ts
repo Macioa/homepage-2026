@@ -12,10 +12,10 @@ export type ProviderName = 'gemini' | 'openrouter'
 // No retries: LangChain would wait out a 429, so the usage limit would stall the run instead of reaching the browser.
 const MAX_RETRIES = 0
 const GEMINI_MODEL = 'gemini-3.1-flash-lite'
-// Free models that passed every test question with this app's tools, best first (see docs/openrouter-model-tests.md).
+// Free models, best first (see docs/openrouter-model-tests.md for how each tested).
 // OpenRouter moves down the list only when one errors, is rate-limited or is down. Only :free models, so a fallback
 // is never billed.
-const OPENROUTER_MODELS = ['baidu/ernie-5.5-flash-preview:free']
+const OPENROUTER_MODELS = ['prime-intellect/intellect-4:free', 'z-ai/glm-5.3:free']
 const [OPENROUTER_MODEL] = OPENROUTER_MODELS
 
 // Built per call: the constructors throw without a key, which would crash the function at load.

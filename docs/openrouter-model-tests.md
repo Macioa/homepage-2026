@@ -1,13 +1,15 @@
 # OpenRouter backup model tests
 
 Gemini is the chat's primary LLM. After 3 failed Gemini requests, or when the visitor clicks "Use alternate LLM.",
-calls go to OpenRouter's listed `:free` models in order (`OPENROUTER_MODELS` in `netlify/llm.ts`). The free tier
+calls go to OpenRouter's listed `:free` models in order (`OPENROUTER_MODELS` in `netlify/llm.ts`). A busy (429) or
+overloaded model is retried twice, 5 then 10 seconds later (`BACKUP_RETRY` in `src/harness/index.ts`). The free tier
 allows 50 requests per UTC day and 20 per minute; buying at least 10 credits raises it to 1000 per day. Retests are
 tracked in issue [#1](https://github.com/Macioa/homepage-2026/issues/1).
 
 ## Current model list
 
-1. `baidu/ernie-5.5-flash-preview:free`
+1. `prime-intellect/intellect-4:free`
+2. `z-ai/glm-5.3:free`
 
 ## Test method
 
@@ -23,6 +25,26 @@ OpenRouter model per request. Earlier answers are stripped from the context so a
 C runs only if A and B both passed. A question fails on: error text shown, timeout, tool-call markup in the answer,
 false refusal, empty answer, any single model call over 20000 ms, or the reported model not matching the requested
 one. Ranking: all 3 passed first, then fewer calls, then lower average ms.
+
+## 2026-12-21
+
+`baidu/ernie-5.5-flash-preview:free` was withdrawn ("unavailable for free"; the paid slug costs $0.28/M in,
+$1.13/M out), so every backup call failed. OpenRouter now lists 14 free models; 12 take tools.
+
+Direct probe (one request each, this app's tool specs, `tool_choice: required`), then end to end in the app:
+
+| Model | Probe B | Probe C | App | Notes |
+|---|---|---|---|---|
+| prime-intellect/intellect-4 | pass (0.7s) | pass (0.5s) | A pass | A listed 15 projects after 3 upstream rate limits were retried (12-20); on 12-21 B hit the rate limit on all 3 tries |
+| z-ai/glm-5.3 | 429 | 429 | fail | Rate-limited upstream ("overloaded") on every try, both days |
+| scaledown/toolcall-fast | pass | pass | fail | Rejects `tool_choice: none`, which the final reply needs; A gave up after 3 GraphQL queries |
+| scaledown/toolcall | pass | pass | – | Same model family and `tool_choice` limit |
+| nvidia/nemotron-3-ultra-550b-a55b | 400 | 400 | – | Provider error |
+
+Every free model is rate-limited from a shared upstream pool at busy times, so a list of several is listed and the
+backup retries busy models. intellect-4 is first: it is the only one that has answered well here. glm-5.3 is second,
+untested on answers, as a fallback for when intellect-4's pool is full. Not yet run: intellect-4 on B and C in the
+app (they passed the probe).
 
 ## 2026-11-24
 

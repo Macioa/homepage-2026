@@ -8,7 +8,10 @@ import { finish, testStore } from './test-helpers'
 
 vi.mock('../connections/gemini', async importOriginal => ({ ...(await importOriginal<object>()), callModel: vi.fn() }))
 vi.mock('../state/usage', async importOriginal => ({ ...(await importOriginal<object>()), fetchGeminiUsage: vi.fn(() => () => ({ unwrap: async () => {} })) }))
-vi.mock('../judy', () => ({ sendToJudy: vi.fn() }))
+vi.mock('../judy', async importOriginal => {
+  const judy = await importOriginal<typeof import('../judy')>()
+  return { ...judy, JUDY: { ...judy.JUDY, judge: vi.fn() } }
+})
 vi.mock('../telemetry', () => ({ reportUndelivered: vi.fn() }))
 
 const model = vi.mocked(callModel)

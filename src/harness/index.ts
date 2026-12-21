@@ -12,9 +12,9 @@
 //            twice, then the run moves to OpenRouter; ui.useBackupLlm sends every call there at once
 //   after    a delivered run goes to Judy; an undelivered one is reported (telemetry.ts)
 
-import { createHarness, createToolRegistry, builtinTools, type HarnessConfig, type HarnessState } from 'imm_harness_ts'
+import { createHarness, createToolRegistry, builtinTools, type HarnessConfig } from 'imm_harness_ts'
 import { DataAccessError } from '../connections/supabase'
-import { sendToJudy } from '../judy'
+import { JUDY } from '../judy'
 import { DATA_ACCESS_REPLY } from '../prompts'
 import { freshToken } from '../state/auth'
 import { onNetworkError } from '../state/networkErrors'
@@ -33,12 +33,9 @@ export const BUILTINS = { reset_context: false } as const
 // The functional tools first, then the live data tools, as the model has always seen them.
 const siteTools = () => createToolRegistry<AppContext>([...builtinTools(SITE_PROMPTS, BUILTINS), ...TOOLS.tools])
 
-// Judy reads chat memory as labeled turns.
-const labeledMemory = ({ memory }: HarnessState) =>
-  memory.flatMap(({ prompt, response }) => [
-    { label: 'prompt', text: prompt },
-    { label: 'response', text: response }
-  ])
+// The OpenRouter backup: a busy or overloaded free model is retried twice, 5 then 10 seconds later. A timeout isn't
+// (the call already took up to 20 seconds). Gemini keeps the lib's defaults: 2 retries, 30 seconds after a 503.
+export const BACKUP_RETRY = { retries: 2, cooldownMs: ({ attempt }: { attempt: number }) => attempt * 5_000, on: ['rate_limited', 'unavailable'] } as const
 
 export function createSiteHarness(store: SiteStore, overrides: Partial<HarnessConfig<AppContext>> = {}) {
   return createHarness<AppContext>({
@@ -51,8 +48,9 @@ export function createSiteHarness(store: SiteStore, overrides: Partial<HarnessCo
     toolContext: async () => ({ token: await freshToken(store.getState, store.dispatch), onError: onNetworkError(store.dispatch) }),
     isFatalToolError: error => error instanceof DataAccessError,
     failures: [{ name: 'data_access', match: error => error instanceof DataAccessError, reply: DATA_ACCESS_REPLY }],
+    retry: { backup: BACKUP_RETRY },
+    judges: [JUDY],
     events: {
-      onComplete: ({ prompt, reply, state }) => sendToJudy({ prompt, history: labeledMemory(state), toolResults: state.run.toolCalls, answer: reply }),
       onUndelivered: ({ prompt, reason, error }) => reportUndelivered(prompt, reason as UndeliveredReason, error)
     },
     ...overrides

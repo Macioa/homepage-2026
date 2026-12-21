@@ -2,7 +2,7 @@
 // (connections/gemini.ts), which records its own network errors and tells timeouts from Netlify's own failures.
 
 import type { ErrorKind, ModelConnection } from 'imm_harness_ts'
-import { callModel, ModelTimeoutError, ModelUnavailableError, UsageLimitError, type ModelProvider, type ModelRequest } from '../connections/gemini'
+import { callModel, ModelRateLimitedError, ModelTimeoutError, ModelUnavailableError, UsageLimitError, type ModelProvider, type ModelRequest } from '../connections/gemini'
 import { DataAccessError } from '../connections/supabase'
 import { TOKEN_NOT_READY } from '../prompts'
 import { onNetworkError } from '../state/networkErrors'
@@ -12,6 +12,7 @@ export function classify(error: unknown): ErrorKind {
   if (error instanceof UsageLimitError) return 'usage_limit'
   if (error instanceof ModelTimeoutError) return 'timeout'
   if (error instanceof ModelUnavailableError) return 'unavailable'
+  if (error instanceof ModelRateLimitedError) return 'rate_limited'
   return 'fatal'
 }
 

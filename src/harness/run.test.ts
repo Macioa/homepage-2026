@@ -6,7 +6,7 @@
 // Once the window is full a call waits until 2 slots are free (the window is reread after each wait).
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { callModel, ModelTimeoutError, ModelUnavailableError, UsageLimitError } from '../connections/gemini'
+import { callModel, ModelRateLimitedError, ModelTimeoutError, ModelUnavailableError, UsageLimitError } from '../connections/gemini'
 import { DataAccessError } from '../connections/supabase'
 import { USAGE_LIMIT, fetchGeminiUsage, lockSend } from '../state/usage'
 import { createSiteHarness, type RunEvents } from '.'
@@ -17,7 +17,10 @@ vi.mock('../state/usage', async importOriginal => ({
   ...(await importOriginal<object>()),
   fetchGeminiUsage: vi.fn(() => () => ({ unwrap: async () => {} }))
 }))
-vi.mock('../judy', () => ({ sendToJudy: vi.fn() }))
+vi.mock('../judy', async importOriginal => {
+  const judy = await importOriginal<typeof import('../judy')>()
+  return { ...judy, JUDY: { ...judy.JUDY, judge: vi.fn() } }
+})
 vi.mock('../telemetry', () => ({ reportUndelivered: vi.fn() }))
 
 const model = vi.mocked(callModel)
@@ -322,18 +325,53 @@ test('a run that fails for data access is reported undelivered as data_access', 
 })
 
 test('a delivered run goes to Judy with the memory before it and the tool results', async () => {
-  const { sendToJudy } = await import('../judy')
+  const { JUDY } = await import('../judy')
   model.mockResolvedValueOnce(finish('first')).mockResolvedValueOnce(turn(call('nope'))).mockResolvedValueOnce(finish('second'))
   const harness = createSiteHarness(t.store)
   await harness.run('one')
   await harness.run('two')
-  expect(vi.mocked(sendToJudy)).toHaveBeenLastCalledWith({
-    prompt: 'two',
-    history: [
-      { label: 'prompt', text: 'one' },
-      { label: 'response', text: 'first' }
-    ],
-    toolResults: { 'nope({})': { ok: false, result: 'No tool named nope.' } },
-    answer: 'second'
-  })
+  expect(vi.mocked(JUDY.judge)).toHaveBeenLastCalledWith(
+    {
+      prompt: 'two',
+      history: [
+        { label: 'prompt', text: 'one' },
+        { label: 'response', text: 'first' }
+      ],
+      toolResults: { 'nope({})': { ok: false, result: 'No tool named nope.' } },
+      answer: 'second'
+    },
+    { signal: expect.any(AbortSignal) }
+  )
+})
+
+test("Judy's own failure never reaches the visitor", async () => {
+  const { JUDY } = await import('../judy')
+  vi.mocked(JUDY.judge).mockRejectedValueOnce(new Error('judy down'))
+  model.mockResolvedValueOnce(done)
+  await expect(run()).resolves.toBe('done')
+})
+
+test('a busy OpenRouter model is retried 5 then 10 seconds later, a third time is not', async () => {
+  vi.useFakeTimers()
+  live.useBackupLlm = true
+  model.mockRejectedValueOnce(new ModelRateLimitedError('busy')).mockRejectedValueOnce(new ModelRateLimitedError('busy')).mockResolvedValueOnce(done)
+  const result = run()
+  await vi.advanceTimersByTimeAsync(4_999)
+  expect(model).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(model).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(10_000)
+  await expect(result).resolves.toBe('done')
+  expect(providers()).toEqual(['openrouter', 'openrouter', 'openrouter'])
+})
+
+test('a busy OpenRouter model gives up after its 2 retries; it never locks Send', async () => {
+  vi.useFakeTimers()
+  live.useBackupLlm = true
+  model.mockRejectedValue(new ModelRateLimitedError('busy'))
+  const result = expect(run()).rejects.toBeInstanceOf(ModelRateLimitedError)
+  await vi.advanceTimersByTimeAsync(15_000)
+  await result
+  expect(model).toHaveBeenCalledTimes(3)
+  expect(t.actions.some(a => a.type.includes('lockSend'))).toBe(false)
 })

@@ -2,7 +2,7 @@
 
 Gemini is the chat's primary LLM. After 3 failed Gemini requests, or when the visitor clicks "Use alternate LLM.",
 calls go to OpenRouter's listed `:free` models in order (`OPENROUTER_MODELS` in `netlify/llm.ts`). A busy (429) or
-overloaded model is retried twice, 5 then 10 seconds later (`BACKUP_RETRY` in `src/harness/index.ts`). The free tier
+overloaded model is retried twice, 15 seconds after each failure (`BACKUP_RETRY` in `src/harness/index.ts`). The free tier
 allows 50 requests per UTC day and 20 per minute; buying at least 10 credits raises it to 1000 per day. Retests are
 tracked in issue [#1](https://github.com/Macioa/homepage-2026/issues/1).
 

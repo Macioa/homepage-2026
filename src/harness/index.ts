@@ -33,9 +33,9 @@ export const BUILTINS = { reset_context: false } as const
 // The functional tools first, then the live data tools, as the model has always seen them.
 const siteTools = () => createToolRegistry<AppContext>([...builtinTools(SITE_PROMPTS, BUILTINS), ...TOOLS.tools])
 
-// The OpenRouter backup: a busy or overloaded free model is retried twice, 5 then 10 seconds later. A timeout isn't
+// The OpenRouter backup: a busy or overloaded free model is retried twice, 15 seconds after each failure. A timeout isn't
 // (the call already took up to 20 seconds). Gemini keeps the lib's defaults: 2 retries, 30 seconds after a 503.
-export const BACKUP_RETRY = { retries: 2, cooldownMs: ({ attempt }: { attempt: number }) => attempt * 5_000, on: ['rate_limited', 'unavailable'] } as const
+export const BACKUP_RETRY = { retries: 2, cooldownMs: 15_000, on: ['rate_limited', 'unavailable'] } as const
 
 export function createSiteHarness(store: SiteStore, overrides: Partial<HarnessConfig<AppContext>> = {}) {
   return createHarness<AppContext>({

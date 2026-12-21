@@ -351,16 +351,18 @@ test("Judy's own failure never reaches the visitor", async () => {
   await expect(run()).resolves.toBe('done')
 })
 
-test('a busy OpenRouter model is retried 5 then 10 seconds later, a third time is not', async () => {
+test('a busy OpenRouter model is retried 15 seconds after each failure', async () => {
   vi.useFakeTimers()
   live.useBackupLlm = true
   model.mockRejectedValueOnce(new ModelRateLimitedError('busy')).mockRejectedValueOnce(new ModelRateLimitedError('busy')).mockResolvedValueOnce(done)
   const result = run()
-  await vi.advanceTimersByTimeAsync(4_999)
+  await vi.advanceTimersByTimeAsync(14_999)
   expect(model).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(1)
   expect(model).toHaveBeenCalledTimes(2)
-  await vi.advanceTimersByTimeAsync(10_000)
+  await vi.advanceTimersByTimeAsync(14_999)
+  expect(model).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
   await expect(result).resolves.toBe('done')
   expect(providers()).toEqual(['openrouter', 'openrouter', 'openrouter'])
 })
@@ -370,7 +372,7 @@ test('a busy OpenRouter model gives up after its 2 retries; it never locks Send'
   live.useBackupLlm = true
   model.mockRejectedValue(new ModelRateLimitedError('busy'))
   const result = expect(run()).rejects.toBeInstanceOf(ModelRateLimitedError)
-  await vi.advanceTimersByTimeAsync(15_000)
+  await vi.advanceTimersByTimeAsync(30_000)
   await result
   expect(model).toHaveBeenCalledTimes(3)
   expect(t.actions.some(a => a.type.includes('lockSend'))).toBe(false)

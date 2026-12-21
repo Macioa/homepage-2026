@@ -7,8 +7,8 @@ let withSentry: typeof import('./sentry.ts').withSentry
 
 beforeAll(async () => {
   vi.stubEnv('SENTRY_DSN', 'http://public@127.0.0.1:9/1')
-  vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://127.0.0.1:9/otlp')
-  vi.stubEnv('OTEL_EXPORTER_OTLP_HEADERS', 'Authorization=Basic%20bad')
+  vi.stubEnv('GRAFANA_OTLP_ENDPOINT', 'http://127.0.0.1:9/otlp')
+  vi.stubEnv('GRAFANA_OTLP_HEADERS', 'Authorization=Basic%20bad')
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   ;({ withSentry } = await import('./sentry.ts'))
 })

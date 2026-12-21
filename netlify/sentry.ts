@@ -1,5 +1,5 @@
 // Function telemetry. One OpenTelemetry span per request, continued from the browser's traceparent and exported
-// over OTLP to Sentry (SENTRY_DSN) and Grafana Cloud (OTEL_EXPORTER_OTLP_ENDPOINT + OTEL_EXPORTER_OTLP_HEADERS).
+// over OTLP to Sentry (SENTRY_DSN) and Grafana Cloud (GRAFANA_OTLP_ENDPOINT + GRAFANA_OTLP_HEADERS).
 // Thrown errors and error responses (status >= 400) go to Sentry, attached to that span. Each backend is off when
 // its env is unset.
 // Soft fail: telemetry never throws into, or holds up, the function. A failed setup turns it off; a failed span,
@@ -29,17 +29,18 @@ function safely<T>(what: string, fn: () => T): T | undefined {
 const capped = (what: string, promise: Promise<unknown>, ms: number) =>
   Promise.race([promise, new Promise(resolve => setTimeout(resolve, ms))]).catch(err => console.warn(`telemetry: ${what} failed`, err))
 
-// OTEL_EXPORTER_OTLP_HEADERS: "Key=value,Key2=value2" (OTel's format).
+// GRAFANA_OTLP_HEADERS: "Key=value,Key2=value2" (OTel's format). Not OTEL_EXPORTER_OTLP_HEADERS: the OTel exporter
+// adds that one to every exporter, so Sentry got Grafana's Authorization beside its own and answered 401.
 const parseHeaders = (raw = '') =>
   // Split at the first "=" only: base64 credentials end in "=" padding.
   Object.fromEntries(raw.split(',').filter(Boolean).map(pair => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)].map(decodeURIComponent).map(s => s.trim())))
 
 function setup() {
   const dsn = process.env.SENTRY_DSN
-  const grafana = process.env.OTEL_EXPORTER_OTLP_ENDPOINT
+  const grafana = process.env.GRAFANA_OTLP_ENDPOINT
   const exporters = [
     dsn && Sentry.getOtlpTracesEndpoint(dsn),
-    grafana && { url: `${grafana.replace(/\/$/, '')}/v1/traces`, headers: parseHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS) },
+    grafana && { url: `${grafana.replace(/\/$/, '')}/v1/traces`, headers: parseHeaders(process.env.GRAFANA_OTLP_HEADERS) },
   ].filter(Boolean) as { url: string; headers: Record<string, string> }[]
   if (!exporters.length && !dsn) return
   const provider = new TracerProvider({ spanProcessors: exporters.map(options => new BatchSpanProcessor({ exporter: new OTLPTraceExporter(options) })) })

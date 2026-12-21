@@ -8,7 +8,8 @@ import { logNetworkError, since, type NetworkErrorKind, type OnNetworkError } fr
 
 const ENDPOINT = '/api/chat'
 const HEADERS = { 'Content-Type': 'application/json' }
-// The chat function passes a provider's 429 through; only the rate-limited one's locks Send.
+// The chat function passes a provider's 429 through: Gemini's locks Send; OpenRouter's (a busy free model) is waited
+// out and retried.
 const USAGE_LIMIT_STATUS = 429
 // The chat function passes Gemini's 503 through when the model is overloaded ("high demand").
 const UNAVAILABLE_STATUS = 503
@@ -26,12 +27,17 @@ export class UsageLimitError extends Error {
   name = 'UsageLimitError'
 }
 
-// The Gemini call or the chat function ran out of time. The harness retries it (harness/run.ts).
+// OpenRouter refused the call for now (its free models share an upstream pool). The harness waits, then retries it.
+export class ModelRateLimitedError extends Error {
+  name = 'ModelRateLimitedError'
+}
+
+// The Gemini call or the chat function ran out of time. The harness retries it (harness/connections.ts classifies it).
 export class ModelTimeoutError extends Error {
   name = 'ModelTimeoutError'
 }
 
-// Gemini is overloaded. The harness waits, then retries it (harness/run.ts).
+// Gemini is overloaded. The harness waits, then retries it (harness/connections.ts classifies it).
 export class ModelUnavailableError extends Error {
   name = 'ModelUnavailableError'
 }
@@ -70,7 +76,7 @@ function failedKind(status: number, body: TaggedError, text: string, elapsedMs: 
 }
 
 function failedError(status: number, kind: NetworkErrorKind, message: string, source: TaggedError['source']) {
-  if (status === USAGE_LIMIT_STATUS && source !== 'openrouter') return new UsageLimitError(message)
+  if (status === USAGE_LIMIT_STATUS) return source === 'openrouter' ? new ModelRateLimitedError(message) : new UsageLimitError(message)
   if (status === UNAVAILABLE_STATUS) return new ModelUnavailableError(message)
   return kind === 'timeout' ? new ModelTimeoutError(message) : new Error(message)
 }

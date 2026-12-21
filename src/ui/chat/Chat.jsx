@@ -9,9 +9,7 @@ import { TOOLS } from "../../tools";
 import "./chat.css";
 
 // Example prompts from the tools that have one.
-const EXAMPLES = TOOLS.flatMap((tool) =>
-  tool.examplePrompt ? [tool.examplePrompt] : [],
-);
+const EXAMPLES = TOOLS.examplePrompts();
 const EXAMPLE_MARK = "- ";
 const GREETING =
   "Wake up, visitor... The AI has you.\n\nI'm Ryan's resume assistant. Ask me about Ryan's career experience." +

@@ -1,7 +1,7 @@
 import style from '../../styles.module.css'
 import ChatScreen from '../../chat/Chat.jsx'
 import { runHarness } from '../../../harness'
-import type { RunEvents } from '../../../harness/run'
+import type { RunEvents } from '../../../harness'
 import { enableBackupLlm, store } from '../../../state'
 import { freshToken } from '../../../state/auth'
 import { fetchGeminiUsage } from '../../../state/usage'

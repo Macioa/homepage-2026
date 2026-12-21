@@ -2,10 +2,12 @@
 // One Groq call (gpt-oss-120b) grades the harness's final answer with structured output (1 worst, 100 best),
 // validated with zod. Sentry gets exactly one thing: a failing verdict (a bad answer from the app), as a warning with
 // the verdict as structured context. A good verdict is only logged.
-// Soft fail: Judy never errors at the caller and never reports its own failures. A missing key, bad input, failed or
-// rate-limited Groq call, or malformed verdict is logged and answered 200 { judged: false }.
+// Soft fail (imm_harness_ts createJudgeHandler): Judy never errors at the caller and never reports its own failures. A
+// missing key, bad input, failed or rate-limited Groq call, or malformed verdict is logged and answered
+// 200 { judged: false }; a verdict is answered 200 { judged: true, passed, output }.
 
 import * as Sentry from '@sentry/node'
+import { createJudgeHandler } from 'imm_harness_ts/server'
 import { z } from 'zod'
 import { setSpanAttributes, withSentry } from '../sentry.ts'
 
@@ -121,7 +123,8 @@ export async function judge(c: Case, signal?: AbortSignal): Promise<Verdict> {
 
 const flush = () => Promise.race([Sentry.flush(FLUSH_MS), new Promise(r => setTimeout(r, FLUSH_MS))]).catch(() => {})
 
-function report(c: Case, v: Verdict) {
+// Every verdict: logged, and its scores on the span.
+function record(v: Verdict) {
   console.log('judy', JSON.stringify(v))
   setSpanAttributes({
     'judy.pass': v.pass,
@@ -131,58 +134,47 @@ function report(c: Case, v: Verdict) {
     'judy.formatting': v.scores.formatting,
     'judy.alert': alerting(v)
   })
-  void (
-    alerting(v) &&
-    // The reason makes each message unique, so Sentry's Dedupe never drops a repeat alert; the fingerprint groups by issue.
-    Sentry.captureMessage(`judy: ${v.primary_issue}: ${v.reason}`, {
-      level: 'warning',
-      fingerprint: ['judy', v.primary_issue],
-      tags: {
-        function: 'judy',
-        pass: v.pass,
-        primary_issue: v.primary_issue,
-        accuracy: v.scores.accuracy,
-        completeness: v.scores.completeness,
-        formatting: v.scores.formatting
-      },
-      contexts: { verdict: { ...v.scores, pass: v.pass, primary_issue: v.primary_issue, reason: v.reason } },
-      extra: { prompt: c.prompt, answer: c.answer, history: c.history, toolResults: c.toolResults }
-    })
-  )
+}
+
+// A failing verdict with a score below ALERT_BELOW: a Sentry warning.
+function alert(c: Case, v: Verdict) {
+  if (!alerting(v)) return
+  // The reason makes each message unique, so Sentry's Dedupe never drops a repeat alert; the fingerprint groups by issue.
+  Sentry.captureMessage(`judy: ${v.primary_issue}: ${v.reason}`, {
+    level: 'warning',
+    fingerprint: ['judy', v.primary_issue],
+    tags: {
+      function: 'judy',
+      pass: v.pass,
+      primary_issue: v.primary_issue,
+      accuracy: v.scores.accuracy,
+      completeness: v.scores.completeness,
+      formatting: v.scores.formatting
+    },
+    contexts: { verdict: { ...v.scores, pass: v.pass, primary_issue: v.primary_issue, reason: v.reason } },
+    extra: { prompt: c.prompt, answer: c.answer, history: c.history, toolResults: c.toolResults }
+  })
 }
 
 const valid = (c: Partial<Case>) => typeof c?.prompt === 'string' && typeof c?.answer === 'string'
 
-// The request body as a Case; throws on a missing key, oversized body or missing fields.
-const parseCase = (text: string): Case =>
-  !process.env.GROQ_API_KEY
-    ? fail('GROQ_API_KEY not set')
-    : text.length > MAX_BYTES
-      ? fail('judy: body too large')
-      : asCase(JSON.parse(text) as Partial<Case>)
-
-const asCase = (c: Partial<Case>): Case => (valid(c) ? (c as Case) : fail('judy: expected { prompt, answer }'))
-
-// A rate limit is skipped; any other failure is logged. Neither is reported.
-const failed = (err: unknown) =>
-  err instanceof RateLimited
-    ? (console.log('judy: rate limited, skipped'), Response.json({ judged: false, skipped: 'rate_limited' }))
-    : (console.warn('judy failed', err), Response.json({ judged: false }))
-
-const handler = async (req: Request) => {
-  try {
-    const c = parseCase(await req.text())
-    const verdict = await judge(c)
-    report(c, verdict)
-    return Response.json({ judged: true, verdict })
-  } catch (err) {
-    return failed(err)
-  } finally {
-    await flush()
-  }
-}
+// Not exported as `handler`: Netlify would load the file as a Lambda-style function.
+const judyHandler = createJudgeHandler<Case, Verdict>({
+  unavailable: () => (process.env.GROQ_API_KEY ? undefined : 'GROQ_API_KEY not set'),
+  maxBytes: MAX_BYTES,
+  timeoutMs: TIMEOUT_MS,
+  parse: body => (valid(body as Partial<Case>) ? (body as Case) : fail('judy: expected { prompt, answer }')),
+  grade: (c, signal) => judge(c, signal),
+  passed: v => v.pass,
+  onVerdict: record,
+  onFail: { report: ({ case: c, verdict }) => alert(c, verdict) },
+  // Groq's rate limit is skipped, not reported; any other failure is logged.
+  skip: err => (err instanceof RateLimited ? (console.log('judy: rate limited, skipped'), 'rate_limited') : undefined),
+  onError: err => console.warn('judy failed', err),
+  settle: flush
+})
 
 // The span (verdict attributes) goes to Grafana via withSentry; Judy always answers 200, so it adds no Sentry report.
-export default withSentry('judy', handler)
+export default withSentry('judy', judyHandler)
 
 export const config = { path: '/api/judy', method: 'POST' }

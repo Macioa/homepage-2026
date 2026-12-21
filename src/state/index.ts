@@ -1,9 +1,7 @@
 import { configureStore, createSlice } from '@reduxjs/toolkit'
 import { authReducer, startChatAuth } from './auth'
 import { harnessReducer } from './harness'
-import { historyReducer } from './history'
 import { networkErrorHistoryReducer } from './networkErrors'
-import { modelCallsReducer } from './modelCalls'
 import { linkedProject } from './projectLink'
 import { projectsReducer } from './projects'
 import { startUsagePolling, usageReducer } from './usage'
@@ -33,10 +31,8 @@ export const store = configureStore({
     ui: ui.reducer,
     auth: authReducer,
     harness: harnessReducer,
-    history: historyReducer,
     usage: usageReducer,
     networkErrorHistory: networkErrorHistoryReducer,
-    modelCalls: modelCallsReducer,
     projects: projectsReducer
   }
 })
